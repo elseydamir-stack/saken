@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>نظام حضور السكن</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0f2f5;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+        }
+        .card {
+            background: white;
+            padding: 25px;
+            border-radius: 15px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            width: 90%;
+            max-width: 400px;
+            text-align: center;
+        }
+        h2 { color: #1a73e8; margin-bottom: 15px; }
+        input, select {
+            width: 95%;
+            padding: 12px;
+            margin-bottom: 15px;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            font-size: 16px;
+        }
+        .btn {
+            width: 100%;
+            padding: 12px;
+            margin: 8px 0;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            color: white;
+        }
+        .btn-finger { background-color: #1a73e8; }
+        .btn-cam { background-color: #34a853; }
+        .btn-capture { background-color: #ea4335; display: none; }
+        video {
+            width: 100%;
+            border-radius: 10px;
+            margin-top: 10px;
+            display: none;
+        }
+        #status {
+            margin-top: 15px;
+            font-weight: bold;
+            color: #333;
+            line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2>تسجيل حضور وانصراف السكن</h2>
+    
+    <input type="text" id="studentName" placeholder="اكتب اسمك بالكامل...">
+    
+    <select id="actionType">
+        <option value="حضور">تسجيل حضور (دخول)</option>
+        <option value="انصراف">تسجيل انصراف (خروج)</option>
+    </select>
+
+    <button class="btn btn-finger" onclick="verifyAndRun('finger')">👆 تأكيد بالبصمة</button>
+    <button class="btn btn-cam" onclick="verifyAndRun('cam')">📷 تأكيد بالكاميرا</button>
+
+    <video id="video" autoplay playsinline></video>
+    <button class="btn btn-capture" id="captureBtn" onclick="takePhoto()">التقاط الصورة وإرسال</button>
+
+    <div id="status"></div>
+</div>
+
+<script>
+    // 1. ضع رابط Google Apps Script الذي نسخته هنا مكان الكلام بين علامتي التنصيص
+    const GOOGLE_SCRIPT_URL ="https://script.google.com/macros/s/AKfycbwNb4QugJ2rYxDjxaL7ImL80fymtIG0jLE6lylEn63EtqEM69ymodRxpKRkCB_ux90YdQ/exec";
+
+    // 2. إحداثيات السكن (سنضعها في الخطوة القادمة)
+    const SAKAN_LAT = 30.546070; // خط العرض
+    const SAKAN_LNG = 31.160230; // خط الطول
+    const MAX_DISTANCE_METERS = 100; // أقصى مسافة مسموحة بالمتر
+
+    const statusDiv = document.getElementById('status');
+    const video = document.getElementById('video');
+    const captureBtn = document.getElementById('captureBtn');
+    let stream = null;
+
+    // دالة حساب المسافة بالمتر بين الطالب والسكن
+    function getDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371e3;
+        const p1 = lat1 * Math.PI/180;
+        const p2 = lat2 * Math.PI/180;
+        const dp = (lat2-lat1) * Math.PI/180;
+        const dl = (lon2-lon1) * Math.PI/180;
+        const a = Math.sin(dp/2) * Math.sin(dp/2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl/2) * Math.sin(dl/2);
+        return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
+    }
+
+    // التحقق من الموقع الجغرافي أولاً
+    function verifyAndRun(mode) {
+        const name = document.getElementById('studentName').value.trim();
+        if (!name) {
+            alert("من فضلك اكتب اسمك أولاً!");
+            return;
+        }
+
+        statusDiv.innerText = "⏳ جاري التأكد من وجودك داخل السكن (GPS)...";
+
+        if (!navigator.geolocation) {
+            statusDiv.innerText = "❌ متصفحك لا يدعم تحديد الموقع.";
+            return;
+        }
+
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                const distance = getDistance(pos.coords.latitude, pos.coords.longitude, SAKAN_LAT, SAKAN_LNG);
+                if (distance <= MAX_DISTANCE_METERS) {
+                    if (mode === 'finger') startFingerprint(name);
+                    if (mode === 'cam') startCamera();
+                } else {
+                    statusDiv.innerText = `❌ لا يمكنك التسجيل! أنت خارج نطاق السكن بمسافة (${Math.round(distance)} متر).`;
+                }
+            },
+            () => {
+                statusDiv.innerText = "❌ يجب السماح للموقع بالوصول للـ GPS لإثبات تواجدك في السكن.";
+            },
+            { enableHighAccuracy: true }
+        );
+    }
+
+    // البصمة
+    async function startFingerprint(name) {
+        statusDiv.innerText = "👆 ضع إصبعك على مستشعر البصمة...";
+        if (window.PublicKeyCredential) {
+            try {
+                const challenge = new Uint8Array(32);
+                window.crypto.getRandomValues(challenge);
+                await navigator.credentials.create({
+                    publicKey: {
+                        challenge: challenge,
+                        rp: { name: "سكن الطلاب" },
+                        user: { id: new Uint8Array(16), name: name, displayName: name },
+                        pubKeyCredParams: [{ alg: -7, type: "public-key" }],
+                        authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" },
+                        timeout: 60000
+                    }
+                });
+                sendToGoogleSheets(name, "بصمة الإصبع");
+            } catch (err) {
+                statusDiv.innerText = "❌ تم إلغاء البصمة أو فشل التحقق.";
+            }
+        } else {
+            statusDiv.innerText = "❌ جهازك لا يدعم البصمة، استخدم الكاميرا.";
+        }
+    }
+
+    // الكاميرا
+    async function startCamera() {
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+            video.srcObject = stream;
+            video.style.display = "block";
+            captureBtn.style.display = "block";
+            statusDiv.innerText = "📷 اضغط على زر التقاط الصورة للتأكيد.";
+        } catch (err) {
+            statusDiv.innerText = "❌ تعذر فتح الكاميرا، تأكد من إعطاء الصلاحية.";
+        }
+    }
+
+    function takePhoto() {
+        const name = document.getElementById('studentName').value.trim();
+        stream.getTracks().forEach(track => track.stop());
+        video.style.display = "none";
+        captureBtn.style.display = "none";
+        sendToGoogleSheets(name, "صورة بالكاميرا");
+    }
+
+    // إرسال البيانات إلى Google Sheets
+    function sendToGoogleSheets(name, method) {
+        const type = document.getElementById('actionType').value;
+        statusDiv.innerText = "⏳ جاري حفظ البيانات في السجل...";
+
+        fetch(GOOGLE_SCRIPT_URL, {
+            method: "POST",
+            mode: "no-cors",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: name, type: type, method: method })
+        })
+        .then(() => {
+            statusDiv.innerText = `✅ تم تسجيل (${type}) باسم ${name} بنجاح!`;
+        })
+        .catch(() => {
+            statusDiv.innerText = "❌ حدث خطأ في الاتصال بالإنترنت.";
+        });
+    }
+</script>
+
+</body>
+</html>
